@@ -419,8 +419,6 @@
   // ========================
   var LIFF_ID   = "2010192075-KgWQQFNC";
   var API_URL   = "https://app.kashinblog.com/api/line-reservation";
-  var API_TOKEN = "HkWgVwsrSaPAIBqQ1sSLCEkidVJAoV16BZ7TzdVM";
-  var lineUserId = null;
 
   // ========================
   // 商品データ
@@ -452,62 +450,25 @@
   // ========================
   // LIFF 初期化
   // ========================
-  liff.init({ liffId: LIFF_ID })
+  // 送信の時に、LINEが発行した証明（IDトークン）をサーバーへ渡す。サーバーがLINEに確かめる
+  // このファイルは誰でも見られるので、パスワードやトークンの値は書かないこと
+  var liffError = null;
+  var liffReady = liff.init({ liffId: LIFF_ID })
     .then(function() {
-      // ① getContext：LINEアプリ内で開けばスコープ設定に関係なく取得できる
-      try {
-        var ctx = liff.getContext();
-        if (ctx && ctx.userId) {
-          lineUserId = ctx.userId;
-          console.log("lineUserId(context):", lineUserId);
-        }
-      } catch(e) { console.log("getContext失敗:", e); }
-
-      // ② IDトークン（openidスコープがあれば取得できる）
-      if (!lineUserId && liff.isLoggedIn()) {
-        try {
-          var idt = liff.getDecodedIDToken();
-          if (idt && idt.sub) {
-            lineUserId = idt.sub;
-            console.log("lineUserId(idToken):", lineUserId);
-          }
-        } catch(e) { console.log("getDecodedIDToken失敗:", e); }
-      }
-
-      // ③ getProfile（profileスコープがあれば取得できる）
-      if (!lineUserId && liff.isLoggedIn()) {
-        liff.getProfile()
-          .then(function(profile) {
-            lineUserId = profile.userId;
-            console.log("lineUserId(profile):", lineUserId);
-          })
-          .catch(function(e) { console.log("getProfile失敗:", e); });
-      }
-
-      // ④ フォールバック：URLパラメータ（uid）から取得
-      try {
-        if (!lineUserId) {
-          var params = new URLSearchParams(window.location.search);
-          var uid = params.get("uid");
-          if (uid) {
-            lineUserId = uid;
-          } else {
-            // liff.state に含まれている場合
-            var state = params.get("liff.state");
-            if (state) {
-              var inner = new URLSearchParams(decodeURIComponent(state).replace(/^\/?/, ""));
-              lineUserId = inner.get("uid") || null;
-            }
-          }
-        }
-        console.log("lineUserId:", lineUserId);
-      } catch(e) {
-        console.log("uid取得エラー:", e);
-      }
+      // LINEアプリの外（ふつうのブラウザ）で開いたときは、LINEにログインしてもらう
+      if (!liff.isLoggedIn()) liff.login({ redirectUri: window.location.href });
     })
     .catch(function(err) {
+      liffError = err;
       console.log("LIFF init error:", err);
     });
+
+  function lineHeaders() {
+    var h = { "Content-Type": "application/json" };
+    try { var t = liff.getIDToken();     if (t) h["X-Line-Id-Token"]     = t; } catch(e) {}
+    try { var a = liff.getAccessToken(); if (a) h["X-Line-Access-Token"] = a; } catch(e) {}
+    return h;
+  }
 
   // ========================
   // 来店日の生成（翌日〜30日先、日曜除外）
@@ -687,34 +648,41 @@
   }
 
   // ========================
-  // 予約確定 → customer-system へ送信
+  // 予約確定 → 受注管理（app.kashinblog.com）へ送信
   // ========================
+  var sending = false;
+
   function submitOrder() {
+    if (sending) return;   // 二度押し防止
+    sending = true;
     document.getElementById("loading").classList.add("show");
 
     var data = getValues();
-    if (lineUserId) data.lineUserId = lineUserId;
 
-    fetch(API_URL, {
-      method:  "POST",
-      headers: {
-        "Content-Type":        "application/json",
-        "X-Reservation-Token": API_TOKEN
-      },
-      body: JSON.stringify(data)
+    liffReady.then(function() {
+      var headers = lineHeaders();
+      if (liffError || (!headers["X-Line-Id-Token"] && !headers["X-Line-Access-Token"])) {
+        return { success: false, message: "LINEの確認ができませんでした。LINEアプリから予約フォームを開き直してください。" };
+      }
+      return fetch(API_URL, {
+        method:  "POST",
+        headers: headers,
+        body: JSON.stringify(data)
+      }).then(function(res) { return res.json(); });
     })
-    .then(function(res) { return res.json(); })
     .then(function(result) {
+      sending = false;
       document.getElementById("loading").classList.remove("show");
       if (result.success) {
         showComplete(data);
       } else {
-        alert("送信に失敗しました。\nお手数ですが、お電話でご予約ください。");
+        alert((result.message || "送信に失敗しました。") + "\n\nうまくいかないときは、お手数ですがお電話（0898-48-8784）でご予約ください。");
       }
     })
     .catch(function(err) {
+      sending = false;
       document.getElementById("loading").classList.remove("show");
-      alert("送信に失敗しました。\nお手数ですが、お電話でご予約ください。\n\nエラー: " + err.message);
+      alert("送信に失敗しました。\nお手数ですが、お電話（0898-48-8784）でご予約ください。\n\nエラー: " + err.message);
     });
   }
 
